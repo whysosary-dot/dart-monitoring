@@ -688,6 +688,7 @@ body{background:var(--bg) !important;color:var(--text) !important;font-family:va
             if (res.ok) {
                 corpDB = await res.json();
                 corpDBLoaded = true;
+                try { const n = dedupeWatchlist(); if (n) showToast('🧹', `중복된 관심 기업 ${n}개 정리`); } catch (e) { console.warn('dedupe:', e.message); }
                 console.log(`✅ 기업DB 로드 완료: ${corpDB.length}개 상장기업`);
                 return;
             }
@@ -744,8 +745,25 @@ body{background:var(--bg) !important;color:var(--text) !important;font-family:va
     }
 
     // ── Watchlist management ──
+    // 같은 기업인지: 기업코드가 같거나, 종목코드가 같거나, 이름이 같으면 중복 (종목코드로 직접 추가하면 기업코드가 달라져 중복이 생기던 문제 — 2026-12-08)
+    const wlNorm = v => String(v || '').replace(/\s+/g, '').toLowerCase();
+    function wlFindDup(c) {
+        const sc = wlNorm(c.stock_code), nm = wlNorm(c.corp_name);
+        return watchlist.find(w => w.corp_code === c.corp_code || (sc && wlNorm(w.stock_code) === sc) || (nm && wlNorm(w.corp_name) === nm));
+    }
+    // 이미 들어 있는 중복 정리 — 같은 종목코드(없으면 이름)끼리 하나만 남긴다. 기업 DB 에 있는 진짜 기업코드를 가진 쪽을 우선
+    function dedupeWatchlist() {
+        const real = new Set(corpDB.map(c => c.c)); const seen = new Map(); const out = [];
+        watchlist.forEach(w => { const k = wlNorm(w.stock_code) || wlNorm(w.corp_name) || w.corp_code; const i = seen.get(k);
+            if (i === undefined) { seen.set(k, out.length); out.push(w); }
+            else if (!real.has(out[i].corp_code) && real.has(w.corp_code)) out[i] = w; });
+        const n = watchlist.length - out.length;
+        if (n > 0) { watchlist = out; saveWatchlist(); renderWatchlist(); try { updateCompanyFilter(); } catch (_) {} }
+        return n;
+    }
     function addCompany(company) {
-        if (watchlist.find(w => w.corp_code === company.corp_code)) return;
+        const dup = wlFindDup(company);
+        if (dup) { showToast('⚠️', `${dup.corp_name} — 이미 관심 기업에 있습니다`); return; }
         watchlist.push({
             corp_code: company.corp_code,
             corp_name: company.corp_name,
@@ -772,8 +790,13 @@ body{background:var(--bg) !important;color:var(--text) !important;font-family:va
             document.getElementById('manualName').value = '';
             return;
         }
-        if (!code || !name) { showToast('⚠️', '종목코드와 기업명을 모두 입력하세요. (해외: US:NVDA, JP:6524)'); return; }
-        addCompany({ corp_code: code.padStart(8, '0'), corp_name: name, stock_code: code });
+        // 국내: 종목코드가 기업 DB 에 있으면 진짜 기업코드·사명으로 추가 (기업명 비워도 됨)
+        const hit = code ? corpDB.find(c => String(c.s) === code.padStart(6, '0')) : null;
+        if (hit) addCompany({ corp_code: hit.c, corp_name: hit.n, stock_code: hit.s });
+        else {
+            if (!code || !name) { showToast('⚠️', '종목코드와 기업명을 모두 입력하세요. (해외: US:NVDA, JP:6524)'); return; }
+            addCompany({ corp_code: code.padStart(8, '0'), corp_name: name, stock_code: code });
+        }
         document.getElementById('manualCode').value = '';
         document.getElementById('manualName').value = '';
     }
@@ -1247,8 +1270,8 @@ body{background:var(--bg) !important;color:var(--text) !important;font-family:va
             const existing=await ghApiGet(pat,GH_FILE);if(!existing)return;
             const decoded=decodeURIComponent(escape(atob(existing.content.replace(/\n/g,''))));
             const remote=JSON.parse(decoded);if(!Array.isArray(remote)||remote.length===0)return;
-            const localCodes=new Set(watchlist.map(w=>w.corp_code));let added=0;
-            remote.forEach(r=>{if(!localCodes.has(r.corp_code)){watchlist.push(r);added++;}});
+            let added=0;
+            remote.forEach(r=>{if(!wlFindDup(r)){watchlist.push(r);added++;}});
             if(added>0){saveWatchlist();renderWatchlist();showToast('☁️','원격에서 '+added+'개 기업 동기화');}
         }catch(e){console.warn('ghPull:',e.message);}
     }
