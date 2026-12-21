@@ -761,7 +761,30 @@ body{background:var(--bg) !important;color:var(--text) !important;font-family:va
         if (n > 0) { watchlist = out; saveWatchlist(); renderWatchlist(); try { updateCompanyFilter(); } catch (_) {} }
         return n;
     }
+    // ── 다이어리 시나리오 종목 자동 추가 (2026-12-22) ──
+    // 대시보드 Diary 탭의 시나리오(보관 안 한 것, 현금 제외) 종목명을 같은 브라우저 저장소에서 읽어, 기업 DB 에 이름이 정확히 같은 국내 상장사가 있으면 관심 기업에 넣는다.
+    // 여기서 ✕ 로 지운 종목은 다시 자동 추가하지 않는다(dart_auto_skip). 해외 종목·이름이 DB 와 다른 종목은 건너뛴다.
+    function diaryNames() {
+        try { const d = JSON.parse(localStorage.getItem('sv_diary_v1') || '{}');
+            return (d.scenario || []).filter(x => x && !x.archived && x.name && !/^\s*현금/.test(x.name)).map(x => String(x.name).trim()); } catch (_) { return []; }
+    }
+    function syncDiaryNames(quiet) {
+        if (!corpDBLoaded) return;
+        let skip = []; try { skip = JSON.parse(localStorage.getItem('dart_auto_skip') || '[]'); } catch (_) {}
+        const added = [];
+        diaryNames().forEach(nm => {
+            const k = wlNorm(nm); if (skip.includes(k)) return;
+            const h = corpDB.find(c => wlNorm(c.n) === k); if (!h) return;
+            const c = { corp_code: h.c, corp_name: h.n, stock_code: h.s, corp_cls: '', auto: true };
+            if (wlFindDup(c)) return;
+            watchlist.push(c); added.push(h.n);
+        });
+        if (added.length) { saveWatchlist(); renderWatchlist(); if (!quiet) showToast('📒', `다이어리 종목 ${added.length}개 자동 추가: ${added.join(', ')}`); try { refreshNow(); } catch (_) {} }
+    }
+    window.addEventListener('storage', e => { if (e.key === 'sv_diary_v1') syncDiaryNames(); });
+
     function addCompany(company) {
+        try { const sk = JSON.parse(localStorage.getItem('dart_auto_skip') || '[]').filter(x => x !== wlNorm(company.corp_name)); localStorage.setItem('dart_auto_skip', JSON.stringify(sk)); } catch (_) {}
         const dup = wlFindDup(company);
         if (dup) { showToast('⚠️', `${dup.corp_name} — 이미 관심 기업에 있습니다`); return; }
         watchlist.push({
@@ -803,6 +826,8 @@ body{background:var(--bg) !important;color:var(--text) !important;font-family:va
 
     function removeCompany(corpCode) {
         const company = watchlist.find(w => w.corp_code === corpCode);
+        try { if (company && diaryNames().some(n => wlNorm(n) === wlNorm(company.corp_name))) {   // 다이어리 종목을 직접 지웠으면 다시 자동 추가하지 않음
+            const sk = JSON.parse(localStorage.getItem('dart_auto_skip') || '[]'); if (!sk.includes(wlNorm(company.corp_name))) { sk.push(wlNorm(company.corp_name)); localStorage.setItem('dart_auto_skip', JSON.stringify(sk)); } } } catch (_) {}
         watchlist = watchlist.filter(w => w.corp_code !== corpCode);
         saveWatchlist();
         renderWatchlist();
@@ -1307,6 +1332,7 @@ body{background:var(--bg) !important;color:var(--text) !important;font-family:va
 
         // 2) 전체 기업 DB 로드 (corpCode.xml → 상장기업 검색용)
         await loadCorpDB();
+        try { syncDiaryNames(); } catch (e) { console.warn('diary sync:', e.message); }
 
         // 3) Fetch disclosures for watchlist
         await fetchDisclosures();
